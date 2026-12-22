@@ -19,8 +19,8 @@ WANT = [
     r"^Brazil - Serie A$", r"^UEFA - Champions League$", r"^UEFA - Europa League$", r"^Italy - Super ?Cup", r"^Spain - Super ?Cup",
     # Азия и Океания (только высшие дивизионы)
     r"^Japan - J1 League", r"^Japan - J2 League", r"^China - Super League", r"^Korea Republic - K League 1",
-    r"^Australia - A-League(?! Women)", r"^Saudi Arabia - Pro League", r"^Thailand - (Thai )?League 1", r"^Indonesia - (Liga 1|Super League)",
-    r"^Vietnam - V\.?League 1", r"^India - (Indian )?Super League", r"^Qatar - Stars League", r"^United Arab Emirates - (Pro League|UAE Pro League)",
+    r"^Australia - A[- ]League$", r"^Saudi Arabia - Pro League", r"^Thailand - (Thai )?League 1", r"^Indonesia - (Liga 1|Super League)",
+    r"^Vietnam - V\.?League 1", r"^India - (Indian )?Super League", r"^Qatar - Stars League", r"^(United Arab Emirates|UAE) - (UAE )?Pro League$",
     r"^Iran - Pro League", r"^Malaysia - Super League", r"^Uzbekistan - Super League", r"^AFC - Champions League",
 ]
 SKIP = re.compile(r"women|u\d\d|youth|reserve|friendl", re.I)
@@ -85,7 +85,6 @@ def main():
     leagues = get(f"{API}/sports/29/leagues?all=false")
     chosen = [l for l in leagues if any(re.search(p, l.get("name", ""), re.I) for p in WANT) and not SKIP.search(l.get("name", ""))]
     print("leagues:", [(l["id"], l["name"], l.get("matchupCount")) for l in chosen])
-    print("asia candidates:", sorted(l["name"] for l in leagues if re.search(r"Japan|China|Korea|Australia|Saudi|Thailand|Indonesia|Vietnam|India|Qatar|Emirates|UAE|Iran|Malaysia|Uzbek|AFC|Asia", l.get("name", ""))))
     seen = 0
     for lg in chosen:
         try:
