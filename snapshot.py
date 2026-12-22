@@ -180,6 +180,11 @@ def main():
             json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
     print(f"матчей в снимке: {seen}, всего в файле: {len(data)}, сигналов: {len(msgs)}")
     # не больше 10 сигналов в одном сообщении, сильные первыми
+    if os.environ.get("TG_TEST") == "true":
+        lg = sorted({e["league"] for e in data.values()})
+        tg(f"✅ Сигналы Pinnacle подключены.\nСлежу за {len(data)} матчами в {len(lg)} лигах, снимок каждые 20 минут.\n"
+           f"⚠️ СДВИГ: +4 п.п. вероятности с первого снимка или +3 п.п. за 3 часа.\n🚨 АНОМАЛИЯ: +8 п.п. или +5 п.п. за 3 часа.\n"
+           f"Тотал: сдвиг основной линии на 0.5+.\n\nЛиги: " + ", ".join(lg))
     msgs.sort(key=lambda m: not m.startswith("🚨"))
     for i in range(0, min(len(msgs), 30), 10):
         tg("📈 Pinnacle: движение линии\n\n" + "\n\n".join(msgs[i:i + 10]))
