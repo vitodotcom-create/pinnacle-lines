@@ -85,6 +85,8 @@ def main():
     leagues = get(f"{API}/sports/29/leagues?all=false")
     chosen = [l for l in leagues if any(re.search(p, l.get("name", ""), re.I) for p in WANT) and not SKIP.search(l.get("name", ""))]
     print("leagues:", [(l["id"], l["name"], l.get("matchupCount")) for l in chosen])
+    if os.environ.get("LIST_ALL"):
+        print("ALL:", sorted(l["name"] for l in leagues))
     seen = 0
     for lg in chosen:
         try:
