@@ -1,0 +1,25 @@
+name: pinnacle-snapshot
+on:
+  schedule:
+    - cron: "17 * * * *"   # каждый час в :17
+  workflow_dispatch:
+  push:
+    paths: ["snapshot.py", ".github/workflows/snapshot.yml"]
+permissions:
+  contents: write
+concurrency: snapshot
+jobs:
+  snap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 snapshot.py
+      - name: commit
+        run: |
+          git config user.name "pinnacle-bot"
+          git config user.email "pinnacle-bot@users.noreply.github.com"
+          git add data/lines.json
+          git diff --cached --quiet || git commit -m "snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
+          git pull --rebase -q || true
+          git push
