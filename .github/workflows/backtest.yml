@@ -1,0 +1,22 @@
+name: backtest
+on:
+  push:
+    paths: ["backtest.py", ".github/workflows/backtest.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: snapshot
+jobs:
+  bt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 backtest.py
+      - run: |
+          git config user.name "pinnacle-bot"
+          git config user.email "pinnacle-bot@users.noreply.github.com"
+          git add results/backtest.json
+          git diff --cached --quiet || git commit -m "backtest results"
+          git pull --rebase -q || true
+          git push
