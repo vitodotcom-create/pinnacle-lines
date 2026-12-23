@@ -16,7 +16,7 @@ WANT = [
     # Европа (их разбирает бот в n8n)
     r"^England - Premier League$", r"^England - Championship$", r"^Spain - La Liga$", r"^Italy - Serie A$",
     r"^Germany - Bundesliga$", r"^France - Ligue 1$", r"^Netherlands - Eredivisie$", r"^Portugal - (Primeira Liga|Liga Portugal)$",
-    r"^Brazil - Serie A$", r"^UEFA - Champions League$", r"^UEFA - Europa League$", r"^Italy - Super ?Cup", r"^Spain - Super ?Cup",
+    r"^Brazil - Serie A$", r"^Greece - Super League( 1)?$", r"^UEFA - Champions League$", r"^UEFA - Europa League$", r"^Italy - Super ?Cup", r"^Spain - Super ?Cup",
     # Азия и Океания (только высшие дивизионы)
     r"^Japan - J1 League", r"^Japan - J2 League", r"^China - Super League", r"^Korea Republic - K League 1",
     r"^Australia - A[- ]League$", r"^Saudi Arabia - (Pro League|Super Cup)", r"^Thailand - (Thai )?League 1", r"^Indonesia - (Liga 1|Super League)",
