@@ -19,7 +19,7 @@ WANT = [
     r"^Brazil - Serie A$", r"^UEFA - Champions League$", r"^UEFA - Europa League$", r"^Italy - Super ?Cup", r"^Spain - Super ?Cup",
     # Азия и Океания (только высшие дивизионы)
     r"^Japan - J1 League", r"^Japan - J2 League", r"^China - Super League", r"^Korea Republic - K League 1",
-    r"^Australia - A[- ]League$", r"^Saudi Arabia - Pro League", r"^Thailand - (Thai )?League 1", r"^Indonesia - (Liga 1|Super League)",
+    r"^Australia - A[- ]League$", r"^Saudi Arabia - (Pro League|Super Cup)", r"^Thailand - (Thai )?League 1", r"^Indonesia - (Liga 1|Super League)",
     r"^Vietnam - V\.?League 1", r"^India - (Indian )?Super League", r"^Qatar - Stars League", r"^(United Arab Emirates|UAE) - (UAE )?Pro League$",
     r"^Iran - Pro League", r"^Malaysia - Super League", r"^Uzbekistan - Super League", r"^AFC - Champions League",
 ]
