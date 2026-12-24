@@ -25,6 +25,8 @@ WANT = [
 ]
 SKIP = re.compile(r"women|u\d\d|youth|reserve|friendl", re.I)
 LINES, ALERTS = "data/lines.json", "data/alerts.json"
+LOG, STATS = "data/alerts_log.json", "data/alerts_stats.json"   # отправленные сигналы (для итогов) и общая статистика
+AF_KEY = os.environ.get("AF_KEY", "")                               # ключ API-Football — откуда берём счёт матча
 STEP, STEP3H, BIG, BIG3H, AGAIN = 4.0, 3.0, 8.0, 5.0, 3.0
 TG_TOKEN, TG_CHAT = os.environ.get("TG_TOKEN", ""), os.environ.get("TG_CHAT", "")
 
@@ -79,9 +81,122 @@ def tg(text):
         print("TG ошибка:", e)
 
 
+def _norm(x):
+    x = re.sub(r"\b(fc|afc|cf|sc|ac|fk|sk|ss|as|club|de|calcio|united|city)\b", " ", x.lower())
+    return re.sub(r"[^a-z0-9]+", " ", x).split()
+
+
+def same_team(a, b):
+    a, b = _norm(a), _norm(b)
+    return bool(a and b and (a[0] == b[0] or set(a) & set(b) - {"real", "sporting", "athletic", "al"}))
+
+
+def settle_total(goals, line, over):
+    """результат ставки на тотал с учётом азиатских линий: 1 выигрыш, 0.5 полвыигрыша, 0 возврат, -0.5, -1"""
+    def one(l):
+        d = goals - l if over else l - goals
+        return 1 if d > 0 else (0 if d == 0 else -1)
+    if abs(line * 4 - round(line * 4)) < 1e-9 and round(line * 4) % 2 == 1:   # .25 / .75 — пополам на соседние линии
+        return (one(line - 0.25) + one(line + 0.25)) / 2
+    return one(line)
+
+
+def fetch_results(dates, cache):
+    """счёт всех матчей за дату из API-Football (1 запрос на дату)"""
+    for d in dates:
+        if d in cache or not AF_KEY:
+            continue
+        try:
+            req = urllib.request.Request(f"https://v3.football.api-sports.io/fixtures?date={d}", headers={"x-apisports-key": AF_KEY})
+            with urllib.request.urlopen(req, timeout=40) as r:
+                cache[d] = json.loads(r.read().decode()).get("response", [])
+        except Exception as e:
+            print("API-Football:", e)
+            cache[d] = None
+
+
+def settle_signals(log, stats, now):
+    """через ~2,5 ч после начала матча находим счёт и пишем итог по каждому отправленному сигналу"""
+    due = {g: e for g, e in log.items() if not e.get("done") and now - e["kick_ms"] > 2.5 * 3600e3}
+    if not due:
+        return []
+    if not AF_KEY:
+        print("итоги сигналов: нет AF_KEY (секрет APIFOOTBALL_KEY) — счёт брать неоткуда")
+        return []
+    cache = {}
+    fetch_results(sorted({datetime.fromtimestamp(e["kick_ms"] / 1000, timezone.utc).strftime("%Y-%m-%d") for e in due.values()}), cache)
+    out = []
+    for g, e in due.items():
+        day = datetime.fromtimestamp(e["kick_ms"] / 1000, timezone.utc).strftime("%Y-%m-%d")
+        fx = None
+        for f in cache.get(day) or []:
+            t = datetime.fromisoformat(f["fixture"]["date"]).timestamp() * 1000
+            if abs(t - e["kick_ms"]) <= 30 * 60e3 and (same_team(f["teams"]["home"]["name"], e["home"]) or same_team(f["teams"]["away"]["name"], e["away"])):
+                fx = f
+                break
+        st = fx["fixture"]["status"]["short"] if fx else None
+        if st in ("FT", "AET", "PEN"):
+            ft = fx["score"].get("fulltime") or {}
+            hg, ag = ft.get("home"), ft.get("away")
+            if hg is None:
+                hg, ag = fx["goals"]["home"], fx["goals"]["away"]
+            res = "П1" if hg > ag else ("П2" if ag > hg else "Х")
+            lines = []
+            for p in e["picks"]:
+                if p["k"] == "тотал":
+                    r = settle_total(hg + ag, p["line"], p["over"])
+                    name = f"{'ТБ' if p['over'] else 'ТМ'} {p['line']}"
+                else:
+                    r = 1 if res == p["k"] else -1
+                    name = p["k"]
+                profit = (p["odds"] - 1) * r if r > 0 else r          # полвыигрыш = половина выигрыша, полпроигрыш = -0.5
+                mark = "✅ зашла" if r == 1 else "🟡 полвыигрыш" if r == 0.5 else "⚪ возврат" if r == 0 else "🟠 полпроигрыш" if r == -0.5 else "❌ не зашла"
+                lines.append(f"• {name} (кэф {p['odds']} на момент сигнала, {p['level']}): {mark}")
+                b = stats.setdefault(p["level"], {"n": 0, "won": 0, "profit": 0.0})
+                b["n"] += 1
+                b["won"] += 1 if r > 0 else 0
+                b["profit"] = round(b["profit"] + profit, 3)
+            out.append(f"{e['league']}\n{e['home']} — {e['away']}: счёт {hg}:{ag}\n" + "\n".join(lines))
+            e["done"] = True
+        elif st in ("PST", "CANC", "ABD", "AWD", "WO"):
+            out.append(f"{e['league']}\n{e['home']} — {e['away']}: матч не состоялся ({st}), сигнал не считается")
+            e["done"] = True
+        elif now - e["kick_ms"] > 30 * 3600e3:
+            out.append(f"{e['league']}\n{e['home']} — {e['away']}: не удалось найти результат, сигнал не считается")
+            e["done"] = True
+    for g in [g for g, e in log.items() if e.get("done") and now - e["kick_ms"] > 3 * 86400e3]:
+        log.pop(g)
+    return out
+
+
 def main():
     now = int(time.time() * 1000)
     data, alerts = load(LINES), load(ALERTS)
+    log, stats = load(LOG), load(STATS)
+    if not os.path.exists(LOG):   # один раз: переносим сигналы, отправленные до появления итогов
+        for gid, st in alerts.items():
+            e = data.get(gid)
+            if not e or not e.get("s"):
+                continue
+            try:
+                kick = datetime.fromisoformat(e["kick"].replace("Z", "+00:00")).timestamp() * 1000
+            except Exception:
+                continue
+            pre = [x for x in e["s"] if not x.get("live")]
+            picks = []
+            for k in ("П1", "Х", "П2"):
+                if k in st:
+                    best = min((x for x in pre if fair(x)), key=lambda x: abs(fair(x)[k] - st[k]), default=None)
+                    if best:
+                        picks.append({"k": k, "odds": best[k], "level": "сдвиг"})
+            if "tot" in st and pre and pre[0].get("тотал") is not None:
+                over = st["tot"] > pre[0]["тотал"]
+                x = next((x for x in pre if x.get("тотал") == st["tot"]), None)
+                if x and x.get("ТБ" if over else "ТМ"):
+                    picks.append({"k": "тотал", "line": st["tot"], "over": over, "odds": x["ТБ" if over else "ТМ"], "level": "сдвиг тотала"})
+            if picks:
+                log[gid] = {"home": e["home"], "away": e["away"], "league": e["league"], "kick_ms": kick, "picks": picks}
+        print("перенесено прошлых сигналов:", len(log))
     leagues = get(f"{API}/sports/29/leagues?all=false")
     chosen = [l for l in leagues if any(re.search(p, l.get("name", ""), re.I) for p in WANT) and not SKIP.search(l.get("name", ""))]
     print("leagues:", [(l["id"], l["name"], l.get("matchupCount")) for l in chosen])
@@ -145,6 +260,7 @@ def main():
             continue
         st = alerts.setdefault(gid, {})
         lines = []
+        picks = []
         level = 0
         for k in ("П1", "Х", "П2"):
             d0, d3 = fc[k] - f0[k], fc[k] - f3[k]
@@ -157,14 +273,22 @@ def main():
             src = first if d0 >= STEP else ago
             when = f"с {yer(first['t'])}" if d0 >= STEP else "за 3 часа"
             lines.append(f"• {names[k]}: кэф {src[k]}→{cur[k]}, вероятность {fair(src)[k]:.0f}%→{fc[k]:.0f}% (+{max(d0, d3):.1f} п.п. {when})")
+            picks.append({"k": k, "odds": cur[k], "level": "аномалия" if big else "сдвиг"})
         if first.get("тотал") is not None and cur.get("тотал") is not None and abs(cur["тотал"] - first["тотал"]) >= 0.5 \
                 and st.get("tot") != cur["тотал"]:
             st["tot"] = cur["тотал"]
             level = max(level, 1)
             lines.append(f"• тотал: линия {first['тотал']}→{cur['тотал']} ({'ждут больше голов' if cur['тотал'] > first['тотал'] else 'ждут меньше голов'})")
+            over = cur["тотал"] > first["тотал"]
+            if cur.get("ТБ" if over else "ТМ"):
+                picks.append({"k": "тотал", "line": cur["тотал"], "over": over, "odds": cur["ТБ" if over else "ТМ"], "level": "сдвиг тотала"})
         if lines:
             head = "🚨 АНОМАЛИЯ" if level == 2 else "⚠️ СДВИГ"
             msgs.append(f"{head} | {e['league']}\n{e['home']} — {e['away']}, начало {yer(kick)} (Ереван)\n" + "\n".join(lines))
+            le = log.setdefault(gid, {"home": e["home"], "away": e["away"], "league": e["league"], "kick_ms": kick, "picks": []})
+            le["kick_ms"] = kick
+            for p in picks:   # по одному исходу считаем один (последний) сигнал
+                le["picks"] = [q for q in le["picks"] if not (q["k"] == p["k"])] + [p]
 
     cut = now - 86400e3
     for k in list(data):
@@ -175,7 +299,8 @@ def main():
         except Exception:
             pass
     os.makedirs("data", exist_ok=True)
-    for path, obj in ((LINES, data), (ALERTS, alerts)):
+    results = settle_signals(log, stats, now)
+    for path, obj in ((LINES, data), (ALERTS, alerts), (LOG, log), (STATS, stats)):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
     print(f"матчей в снимке: {seen}, всего в файле: {len(data)}, сигналов: {len(msgs)}")
@@ -185,6 +310,14 @@ def main():
         tg(f"✅ Сигналы Pinnacle подключены.\nСлежу за {len(data)} матчами в {len(lg)} лигах, снимок каждые 20 минут.\n"
            f"⚠️ СДВИГ: +4 п.п. вероятности с первого снимка или +3 п.п. за 3 часа.\n🚨 АНОМАЛИЯ: +8 п.п. или +5 п.п. за 3 часа.\n"
            f"Тотал: сдвиг основной линии на 0.5+.\n\nЛиги: " + ", ".join(lg))
+    if results:
+        tot = []
+        for lv in ("аномалия", "сдвиг", "сдвиг тотала"):
+            b = stats.get(lv)
+            if b and b["n"]:
+                tot.append(f"{lv}: {b['won']} из {b['n']} ({b['won'] / b['n'] * 100:.0f}%), прибыль {b['profit']:+.2f} ед. на ставку 1")
+        for i in range(0, len(results), 10):
+            tg("🧾 Итоги сигналов Pinnacle\n\n" + "\n\n".join(results[i:i + 10]) + ("\n\nЗа всё время:\n" + "\n".join(tot) if tot and i + 10 >= len(results) else ""))
     msgs.sort(key=lambda m: not m.startswith("🚨"))
     for i in range(0, min(len(msgs), 30), 10):
         tg("📈 Pinnacle: движение линии\n\n" + "\n\n".join(msgs[i:i + 10]))

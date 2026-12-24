@@ -22,12 +22,13 @@ jobs:
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT: "229897384"
+          AF_KEY: ${{ secrets.APIFOOTBALL_KEY }}
           TG_TEST: ${{ github.event.inputs.test }}
       - name: commit
         run: |
           git config user.name "pinnacle-bot"
           git config user.email "pinnacle-bot@users.noreply.github.com"
-          git add data/lines.json data/alerts.json
+          git add data/lines.json data/alerts.json data/alerts_log.json data/alerts_stats.json
           git diff --cached --quiet || git commit -m "snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
           git pull --rebase -q || true
           git push
