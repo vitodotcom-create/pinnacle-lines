@@ -27,6 +27,7 @@ SKIP = re.compile(r"women|u\d\d|youth|reserve|friendl", re.I)
 LINES, ALERTS = "data/lines.json", "data/alerts.json"
 # лимит Pinnacle на матч: чем он ниже, тем меньше денег нужно, чтобы сдвинуть линию
 LIM_BANDS = [("малый лимит (до $500)", 500), ("средний ($500–1 500)", 1500), ("большой (от $1 500)", float("inf")), "лимит неизвестен"]
+HIST = "data/signals_history.csv"   # журнал всех рассчитанных сигналов (GitHub показывает его таблицей)
 LOG, STATS = "data/alerts_log.json", "data/alerts_stats.json"   # отправленные сигналы (для итогов) и общая статистика
 AF_KEY = os.environ.get("AF_KEY", "")                               # ключ API-Football — откуда берём счёт матча
 STEP, STEP3H, BIG, BIG3H, AGAIN = 4.0, 3.0, 8.0, 5.0, 3.0
@@ -117,6 +118,16 @@ def fetch_results(dates, cache):
             cache[d] = None
 
 
+def hist_row(row):
+    import csv
+    new = not os.path.exists(HIST)
+    with open(HIST, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["Начало (Ереван)", "Лига", "Матч", "Сигнал", "Кэф", "Уровень", "Лимит $", "Счёт", "Итог", "Прибыль (ставка 1)"])
+        w.writerow(row)
+
+
 def settle_signals(log, stats, now):
     """через ~2,5 ч после начала матча находим счёт и пишем итог по каждому отправленному сигналу"""
     due = {g: e for g, e in log.items() if not e.get("done") and now - e["kick_ms"] > 2.5 * 3600e3}
@@ -154,13 +165,16 @@ def settle_signals(log, stats, now):
                 profit = (p["odds"] - 1) * r if r > 0 else r          # полвыигрыш = половина выигрыша, полпроигрыш = -0.5
                 mark = "✅ зашла" if r == 1 else "🟡 полвыигрыш" if r == 0.5 else "⚪ возврат" if r == 0 else "🟠 полпроигрыш" if r == -0.5 else "❌ не зашла"
                 lim = p.get("lim")
-                lines.append(f"• {name} (кэф {p['odds']} на момент сигнала, {p['level']}" + (f", лимит ${lim:,.0f}".replace(",", " ") if lim else "") + f"): {mark}")
+                lines.append(f"• {name} (кэф {p['odds']} на момент сигнала, {p['level']}" + (", лимит $" + f"{lim:,.0f}".replace(",", " ") if lim else "") + f"): {mark}")
                 band = LIM_BANDS[-1] if not lim else next(n for n, top in LIM_BANDS[:-1] if lim < top)
                 band = band if isinstance(band, str) else band[0]
                 c = stats.setdefault("по лимиту", {}).setdefault(band, {"n": 0, "won": 0, "profit": 0.0})
                 c["n"] += 1
                 c["won"] += 1 if r > 0 else 0
                 c["profit"] = round(c["profit"] + profit, 3)
+                hist_row([datetime.fromtimestamp(e["kick_ms"] / 1000 + 4 * 3600, timezone.utc).strftime("%d.%m.%Y %H:%M"), e["league"],
+                          f"{e['home']} — {e['away']}", name, p["odds"], p["level"], int(lim) if lim else "", f"{hg}:{ag}",
+                          mark.split(" ", 1)[1], round(profit, 2)])
                 b = stats.setdefault(p["level"], {"n": 0, "won": 0, "profit": 0.0})
                 b["n"] += 1
                 b["won"] += 1 if r > 0 else 0
