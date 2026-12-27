@@ -25,6 +25,8 @@ WANT = [
 ]
 SKIP = re.compile(r"women|u\d\d|youth|reserve|friendl", re.I)
 LINES, ALERTS = "data/lines.json", "data/alerts.json"
+# лимит Pinnacle на матч: чем он ниже, тем меньше денег нужно, чтобы сдвинуть линию
+LIM_BANDS = [("малый лимит (до $1 000)", 1000), ("средний ($1 000–5 000)", 5000), ("большой (от $5 000)", float("inf")), "лимит неизвестен"]
 LOG, STATS = "data/alerts_log.json", "data/alerts_stats.json"   # отправленные сигналы (для итогов) и общая статистика
 AF_KEY = os.environ.get("AF_KEY", "")                               # ключ API-Football — откуда берём счёт матча
 STEP, STEP3H, BIG, BIG3H, AGAIN = 4.0, 3.0, 8.0, 5.0, 3.0
@@ -151,7 +153,14 @@ def settle_signals(log, stats, now):
                     name = p["k"]
                 profit = (p["odds"] - 1) * r if r > 0 else r          # полвыигрыш = половина выигрыша, полпроигрыш = -0.5
                 mark = "✅ зашла" if r == 1 else "🟡 полвыигрыш" if r == 0.5 else "⚪ возврат" if r == 0 else "🟠 полпроигрыш" if r == -0.5 else "❌ не зашла"
-                lines.append(f"• {name} (кэф {p['odds']} на момент сигнала, {p['level']}): {mark}")
+                lim = p.get("lim")
+                lines.append(f"• {name} (кэф {p['odds']} на момент сигнала, {p['level']}" + (f", лимит ${lim:,.0f}".replace(",", " ") if lim else "") + f"): {mark}")
+                band = LIM_BANDS[-1] if not lim else next(n for n, top in LIM_BANDS[:-1] if lim < top)
+                band = band if isinstance(band, str) else band[0]
+                c = stats.setdefault("по лимиту", {}).setdefault(band, {"n": 0, "won": 0, "profit": 0.0})
+                c["n"] += 1
+                c["won"] += 1 if r > 0 else 0
+                c["profit"] = round(c["profit"] + profit, 3)
                 b = stats.setdefault(p["level"], {"n": 0, "won": 0, "profit": 0.0})
                 b["n"] += 1
                 b["won"] += 1 if r > 0 else 0
@@ -225,6 +234,9 @@ def main():
             pr = {x.get("designation"): x for x in k.get("prices", [])}
             if k.get("type") == "moneyline" and {"home", "draw", "away"} <= pr.keys():
                 r["П1"], r["Х"], r["П2"] = (dec(pr[d]["price"]) for d in ("home", "draw", "away"))
+                lims = [l.get("amount") for l in k.get("limits") or [] if isinstance(l.get("amount"), (int, float))]
+                if lims:
+                    r["lim"] = max(lims)   # максимальная ставка Pinnacle на исход матча — показатель «денег за линией"
             elif k.get("type") == "total" and {"over", "under"} <= pr.keys():
                 r["тотал"] = pr["over"].get("points")
                 r["ТБ"], r["ТМ"] = dec(pr["over"]["price"]), dec(pr["under"]["price"])
@@ -234,6 +246,8 @@ def main():
             info = games[g]
             e = data.setdefault(str(g), {**{k: info[k] for k in ("home", "away", "kick", "league")}, "s": []})
             e["kick"] = info["kick"]
+            if r.get("lim"):
+                e["lim"] = r["lim"]
             last = e["s"][-1] if e["s"] else None
             vals = {k: r.get(k) for k in ("П1", "Х", "П2", "тотал", "ТБ", "ТМ")}
             if not last or any(last.get(k) != v for k, v in vals.items()):
@@ -273,7 +287,7 @@ def main():
             src = first if d0 >= STEP else ago
             when = f"с {yer(first['t'])}" if d0 >= STEP else "за 3 часа"
             lines.append(f"• {names[k]}: кэф {src[k]}→{cur[k]}, вероятность {fair(src)[k]:.0f}%→{fc[k]:.0f}% (+{max(d0, d3):.1f} п.п. {when})")
-            picks.append({"k": k, "odds": cur[k], "level": "аномалия" if big else "сдвиг"})
+            picks.append({"k": k, "odds": cur[k], "level": "аномалия" if big else "сдвиг", "lim": e.get("lim")})
         if first.get("тотал") is not None and cur.get("тотал") is not None and abs(cur["тотал"] - first["тотал"]) >= 0.5 \
                 and st.get("tot") != cur["тотал"]:
             st["tot"] = cur["тотал"]
@@ -281,7 +295,7 @@ def main():
             lines.append(f"• тотал: линия {first['тотал']}→{cur['тотал']} ({'ждут больше голов' if cur['тотал'] > first['тотал'] else 'ждут меньше голов'})")
             over = cur["тотал"] > first["тотал"]
             if cur.get("ТБ" if over else "ТМ"):
-                picks.append({"k": "тотал", "line": cur["тотал"], "over": over, "odds": cur["ТБ" if over else "ТМ"], "level": "сдвиг тотала"})
+                picks.append({"k": "тотал", "line": cur["тотал"], "over": over, "odds": cur["ТБ" if over else "ТМ"], "level": "сдвиг тотала", "lim": e.get("lim")})
         if lines:
             head = "🚨 АНОМАЛИЯ" if level == 2 else "⚠️ СДВИГ"
             msgs.append(f"{head} | {e['league']}\n{e['home']} — {e['away']}, начало {yer(kick)} (Ереван)\n" + "\n".join(lines))
@@ -303,7 +317,7 @@ def main():
     for path, obj in ((LINES, data), (ALERTS, alerts), (LOG, log), (STATS, stats)):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"матчей в снимке: {seen}, всего в файле: {len(data)}, сигналов: {len(msgs)}")
+    print(f"матчей в снимке: {seen}, всего в файле: {len(data)}, сигналов: {len(msgs)}, с лимитом: {sum(1 for e in data.values() if e.get('lim'))}")
     # не больше 10 сигналов в одном сообщении, сильные первыми
     if os.environ.get("TG_TEST") == "true":
         lg = sorted({e["league"] for e in data.values()})
@@ -316,6 +330,11 @@ def main():
             b = stats.get(lv)
             if b and b["n"]:
                 tot.append(f"{lv}: {b['won']} из {b['n']} ({b['won'] / b['n'] * 100:.0f}%), прибыль {b['profit']:+.2f} ед. на ставку 1")
+        bl = stats.get("по лимиту") or {}
+        names_b = [x[0] for x in LIM_BANDS[:-1]] + [LIM_BANDS[-1]]
+        rows = [f"{n}: {bl[n]['won']} из {bl[n]['n']} ({bl[n]['won'] / bl[n]['n'] * 100:.0f}%), прибыль {bl[n]['profit']:+.2f}" for n in names_b if bl.get(n, {}).get("n")]
+        if rows:
+            tot.append("\nПо лимиту матча:\n" + "\n".join(rows))
         for i in range(0, len(results), 10):
             tg("🧾 Итоги сигналов Pinnacle\n\n" + "\n\n".join(results[i:i + 10]) + ("\n\nЗа всё время:\n" + "\n".join(tot) if tot and i + 10 >= len(results) else ""))
     msgs.sort(key=lambda m: not m.startswith("🚨"))
