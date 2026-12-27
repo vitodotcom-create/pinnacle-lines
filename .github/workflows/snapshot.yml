@@ -11,24 +11,38 @@ on:
     paths: ["snapshot.py", ".github/workflows/snapshot.yml"]
 permissions:
   contents: write
-concurrency: snapshot
+# GitHub запускает расписание с большими пропусками (бывает раз в 3–7 часов),
+# поэтому один запуск сам работает ~5,5 часа и снимает линию каждые 20 минут.
+# Новый запуск по расписанию ждёт в очереди и подхватывает сразу после окончания.
+concurrency:
+  group: snapshot
+  cancel-in-progress: false
 jobs:
   snap:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
-      - run: python3 snapshot.py
+      - name: snapshots every 20 min
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT: "229897384"
           AF_KEY: ${{ secrets.APIFOOTBALL_KEY }}
-          TG_TEST: ${{ github.event.inputs.test }}
-      - name: commit
+          TEST_IN: ${{ github.event.inputs.test }}
         run: |
           git config user.name "pinnacle-bot"
           git config user.email "pinnacle-bot@users.noreply.github.com"
-          git add data/lines.json data/alerts.json data/alerts_log.json data/alerts_stats.json
-          git diff --cached --quiet || git commit -m "snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
-          git pull --rebase -q || true
-          git push
+          end=$(( $(date +%s) + 330*60 ))
+          first=1
+          while :; do
+            if [ "$first" = 1 ]; then export TG_TEST="$TEST_IN"; else export TG_TEST=false; fi
+            first=0
+            python3 snapshot.py || echo "снимок не удался, попробую через 20 минут"
+            git add data/lines.json data/alerts.json data/alerts_log.json data/alerts_stats.json
+            if ! git diff --cached --quiet; then
+              git commit -qm "snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
+              for i in 1 2 3; do git pull --rebase -q -X ours && git push -q && break; sleep 5; done
+            fi
+            [ $(( $(date +%s) + 20*60 )) -gt "$end" ] && break
+            sleep 1200
+          done
