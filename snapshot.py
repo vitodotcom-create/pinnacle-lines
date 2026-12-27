@@ -26,7 +26,7 @@ WANT = [
 SKIP = re.compile(r"women|u\d\d|youth|reserve|friendl", re.I)
 LINES, ALERTS = "data/lines.json", "data/alerts.json"
 # лимит Pinnacle на матч: чем он ниже, тем меньше денег нужно, чтобы сдвинуть линию
-LIM_BANDS = [("малый лимит (до $1 000)", 1000), ("средний ($1 000–5 000)", 5000), ("большой (от $5 000)", float("inf")), "лимит неизвестен"]
+LIM_BANDS = [("малый лимит (до $500)", 500), ("средний ($500–1 500)", 1500), ("большой (от $1 500)", float("inf")), "лимит неизвестен"]
 LOG, STATS = "data/alerts_log.json", "data/alerts_stats.json"   # отправленные сигналы (для итогов) и общая статистика
 AF_KEY = os.environ.get("AF_KEY", "")                               # ключ API-Football — откуда берём счёт матча
 STEP, STEP3H, BIG, BIG3H, AGAIN = 4.0, 3.0, 8.0, 5.0, 3.0
