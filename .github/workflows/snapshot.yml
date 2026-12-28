@@ -11,6 +11,7 @@ on:
     paths: ["snapshot.py", ".github/workflows/snapshot.yml"]
 permissions:
   contents: write
+  actions: write
 # GitHub запускает расписание с большими пропусками (бывает раз в 3–7 часов),
 # поэтому один запуск сам работает ~5,5 часа и снимает линию каждые 20 минут.
 # Новый запуск по расписанию ждёт в очереди и подхватывает сразу после окончания.
@@ -47,3 +48,8 @@ jobs:
             [ $(( $(date +%s) + 20*60 )) -gt "$end" ] && break
             sleep 1200
           done
+      - name: start the next run (GitHub's own schedule skips hours)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run snapshot.yml --ref main -R ${{ github.repository }}
