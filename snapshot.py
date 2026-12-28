@@ -179,13 +179,17 @@ def settle_signals(log, stats, now):
                 b["n"] += 1
                 b["won"] += 1 if r > 0 else 0
                 b["profit"] = round(b["profit"] + profit, 3)
-            out.append(f"{e['league']}\n{e['home']} — {e['away']}: счёт {hg}:{ag}\n" + "\n".join(lines))
+            shown = [ln for ln, p in zip(lines, e["picks"]) if p["level"] == "аномалия"]   # в Telegram — только аномалии
+            if shown:
+                out.append(f"{e['league']}\n{e['home']} — {e['away']}: счёт {hg}:{ag}\n" + "\n".join(shown))
             e["done"] = True
         elif st in ("PST", "CANC", "ABD", "AWD", "WO"):
-            out.append(f"{e['league']}\n{e['home']} — {e['away']}: матч не состоялся ({st}), сигнал не считается")
+            if any(p["level"] == "аномалия" for p in e["picks"]):
+                out.append(f"{e['league']}\n{e['home']} — {e['away']}: матч не состоялся ({st}), сигнал не считается")
             e["done"] = True
         elif now - e["kick_ms"] > 30 * 3600e3:
-            out.append(f"{e['league']}\n{e['home']} — {e['away']}: не удалось найти результат, сигнал не считается")
+            if any(p["level"] == "аномалия" for p in e["picks"]):
+                out.append(f"{e['league']}\n{e['home']} — {e['away']}: не удалось найти результат, сигнал не считается")
             e["done"] = True
     for g in [g for g, e in log.items() if e.get("done") and now - e["kick_ms"] > 3 * 86400e3]:
         log.pop(g)
@@ -312,7 +316,8 @@ def main():
                 picks.append({"k": "тотал", "line": cur["тотал"], "over": over, "odds": cur["ТБ" if over else "ТМ"], "level": "сдвиг тотала", "lim": e.get("lim")})
         if lines:
             head = "🚨 АНОМАЛИЯ" if level == 2 else "⚠️ СДВИГ"
-            msgs.append(f"{head} | {e['league']}\n{e['home']} — {e['away']}, начало {yer(kick)} (Ереван)\n" + "\n".join(lines))
+            if level == 2:   # в Telegram — только аномалии; сдвиги молча пишутся в журнал и статистику
+                msgs.append(f"{head} | {e['league']}\n{e['home']} — {e['away']}, начало {yer(kick)} (Ереван)\n" + "\n".join(lines))
             le = log.setdefault(gid, {"home": e["home"], "away": e["away"], "league": e["league"], "kick_ms": kick, "picks": []})
             le["kick_ms"] = kick
             for p in picks:   # по одному исходу считаем один (последний) сигнал
