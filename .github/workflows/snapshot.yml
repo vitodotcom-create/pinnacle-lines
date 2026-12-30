@@ -28,7 +28,8 @@ jobs:
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT: "229897384"
-          AF_KEY: ${{ secrets.APIFOOTBALL_KEY }}
+          # AF_KEY (API-Football) отсюда убран 30.12.2026: сервис блокирует аккаунт за запросы с общих адресов GitHub.
+          # Без него итоги сигналов не считаются, сигналы ждут в data/alerts_log.json.
           TEST_IN: ${{ github.event.inputs.test }}
         run: |
           git config user.name "pinnacle-bot"
