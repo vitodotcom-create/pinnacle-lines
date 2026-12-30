@@ -29,7 +29,6 @@ LINES, ALERTS = "data/lines.json", "data/alerts.json"
 LIM_BANDS = [("малый лимит (до $500)", 500), ("средний ($500–1 500)", 1500), ("большой (от $1 500)", float("inf")), "лимит неизвестен"]
 HIST = "data/signals_history.csv"   # журнал всех рассчитанных сигналов (GitHub показывает его таблицей)
 LOG, STATS = "data/alerts_log.json", "data/alerts_stats.json"   # отправленные сигналы (для итогов) и общая статистика
-AF_KEY = os.environ.get("AF_KEY", "")                               # ключ API-Football — откуда берём счёт матча
 STEP, STEP3H, BIG, BIG3H, AGAIN = 4.0, 3.0, 8.0, 5.0, 3.0
 TG_TOKEN, TG_CHAT = os.environ.get("TG_TOKEN", ""), os.environ.get("TG_CHAT", "")
 
@@ -104,18 +103,55 @@ def settle_total(goals, line, over):
     return one(line)
 
 
-def fetch_results(dates, cache):
-    """счёт всех матчей за дату из API-Football (1 запрос на дату)"""
-    for d in dates:
-        if d in cache or not AF_KEY:
-            continue
+ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?limit=900&dates="
+ESPN_ST = {"STATUS_FULL_TIME": "FT", "STATUS_FINAL": "FT", "STATUS_FINAL_AET": "AET", "STATUS_FINAL_PEN": "PEN",
+           "STATUS_POSTPONED": "PST", "STATUS_CANCELED": "CANC", "STATUS_ABANDONED": "ABD", "STATUS_FORFEIT": "AWD"}
+
+
+def parse_espn(events):
+    """матчи ESPN → список {t, home, away, st, hg, ag}; hg/ag — счёт за 90 минут (None, если неизвестен)"""
+    out = []
+    for x in events:
         try:
-            req = urllib.request.Request(f"https://v3.football.api-sports.io/fixtures?date={d}", headers={"x-apisports-key": AF_KEY})
-            with urllib.request.urlopen(req, timeout=40) as r:
-                cache[d] = json.loads(r.read().decode()).get("response", [])
+            c = x["competitions"][0]
+            t = {k["homeAway"]: k for k in c["competitors"]}
+            st = ESPN_ST.get(c["status"]["type"]["name"])
+            g = []
+            for side in ("home", "away"):
+                if st in ("AET", "PEN"):   # score включает доп. время — берём только два тайма
+                    ls = t[side].get("linescores") or []
+                    g.append(int(sum(float(z["value"]) for z in ls[:2])) if len(ls) >= 2 else None)
+                else:
+                    g.append(int(t[side]["score"]) if st == "FT" else None)
+            out.append({"t": datetime.fromisoformat(x["date"].replace("Z", "+00:00")).timestamp() * 1000,
+                        "home": t["home"]["team"]["displayName"], "away": t["away"]["team"]["displayName"],
+                        "st": st, "hg": g[0], "ag": g[1]})
+        except (KeyError, IndexError, ValueError, TypeError):
+            continue
+    return out
+
+
+def fetch_results(kicks):
+    """счёт матчей из открытых данных ESPN: без ключа, работает с серверов GitHub"""
+    days = set()
+    for k in kicks:
+        d = datetime.fromtimestamp(k / 1000, timezone.utc)
+        days |= {d.strftime("%Y%m%d"), (d - timedelta(days=1)).strftime("%Y%m%d")}   # у ESPN день американский
+    ev, ok = {}, True
+    for d in sorted(days):
+        try:
+            for x in json.loads(urllib.request.urlopen(urllib.request.Request(ESPN + d, headers={"User-Agent": "Mozilla/5.0"}), timeout=40).read().decode()).get("events", []):
+                ev[x.get("id")] = x
         except Exception as e:
-            print("API-Football:", e)
-            cache[d] = None
+            print("ESPN:", d, e)
+            ok = False
+    return parse_espn(ev.values()), ok
+
+
+def find_result(e, rows):
+    """матч с тем же временем начала, где совпали обе команды; если подходит не один — не угадываем"""
+    m = [r for r in rows if abs(r["t"] - e["kick_ms"]) <= 30 * 60e3 and same_team(r["home"], e["home"]) and same_team(r["away"], e["away"])]
+    return m[0] if len(m) == 1 else None
 
 
 def hist_row(row):
@@ -133,26 +169,13 @@ def settle_signals(log, stats, now):
     due = {g: e for g, e in log.items() if not e.get("done") and now - e["kick_ms"] > 2.5 * 3600e3}
     if not due:
         return []
-    if not AF_KEY:
-        print("итоги сигналов: нет AF_KEY (секрет APIFOOTBALL_KEY) — счёт брать неоткуда")
-        return []
-    cache = {}
-    fetch_results(sorted({datetime.fromtimestamp(e["kick_ms"] / 1000, timezone.utc).strftime("%Y-%m-%d") for e in due.values()}), cache)
+    rows, loaded = fetch_results([e["kick_ms"] for e in due.values()])
     out = []
     for g, e in due.items():
-        day = datetime.fromtimestamp(e["kick_ms"] / 1000, timezone.utc).strftime("%Y-%m-%d")
-        fx = None
-        for f in cache.get(day) or []:
-            t = datetime.fromisoformat(f["fixture"]["date"]).timestamp() * 1000
-            if abs(t - e["kick_ms"]) <= 30 * 60e3 and (same_team(f["teams"]["home"]["name"], e["home"]) or same_team(f["teams"]["away"]["name"], e["away"])):
-                fx = f
-                break
-        st = fx["fixture"]["status"]["short"] if fx else None
-        if st in ("FT", "AET", "PEN"):
-            ft = fx["score"].get("fulltime") or {}
-            hg, ag = ft.get("home"), ft.get("away")
-            if hg is None:
-                hg, ag = fx["goals"]["home"], fx["goals"]["away"]
+        fx = find_result(e, rows)
+        st = fx["st"] if fx else None
+        if st in ("FT", "AET", "PEN") and fx["hg"] is not None and fx["ag"] is not None:
+            hg, ag = fx["hg"], fx["ag"]
             res = "П1" if hg > ag else ("П2" if ag > hg else "Х")
             lines = []
             for p in e["picks"]:
@@ -187,7 +210,7 @@ def settle_signals(log, stats, now):
             if any(p["level"] == "аномалия" for p in e["picks"]):
                 out.append(f"{e['league']}\n{e['home']} — {e['away']}: матч не состоялся ({st}), сигнал не считается")
             e["done"] = True
-        elif now - e["kick_ms"] > 30 * 3600e3:
+        elif loaded and now - e["kick_ms"] > 30 * 3600e3:
             if any(p["level"] == "аномалия" for p in e["picks"]):
                 out.append(f"{e['league']}\n{e['home']} — {e['away']}: не удалось найти результат, сигнал не считается")
             e["done"] = True
