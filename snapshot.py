@@ -30,6 +30,7 @@ LIM_BANDS = [("малый лимит (до $500)", 500), ("средний ($500�
 HIST = "data/signals_history.csv"   # журнал всех рассчитанных сигналов (GitHub показывает его таблицей)
 LOG, STATS = "data/alerts_log.json", "data/alerts_stats.json"   # отправленные сигналы (для итогов) и общая статистика
 STEP, STEP3H, BIG, BIG3H, AGAIN = 4.0, 3.0, 8.0, 5.0, 3.0
+MOVE = 1.0   # после аномалии: сообщать о каждом движении этого исхода на 1+ п.п.
 TG_TOKEN, TG_CHAT = os.environ.get("TG_TOKEN", ""), os.environ.get("TG_CHAT", "")
 
 
@@ -316,21 +317,30 @@ def main():
         st = alerts.setdefault(gid, {})
         lines = []
         picks = []
-        rev = []
+        rev, mv = [], []
         level = 0
         lpicks = log.get(gid, {}).get("picks", [])
         for k in ("П1", "Х", "П2"):
             # откат аномалии: если больше половины движения ушло обратно — сообщаем и помечаем сигнал
             a = st.get(k + "_a")
             if a is None and k in st and any(q["k"] == k and q["level"] == "аномалия" for q in lpicks):
-                a = st[k + "_a"] = {"p": st[k], "b": f0[k]}   # старые аномалии: база — первый снимок
-            if a and not a.get("rev") and fc[k] - a["b"] <= (a["p"] - a["b"]) / 2:
+                a = st[k + "_a"] = {"p": st[k], "b": f0[k],   # старые аномалии: база — первый снимок
+                                    "lo": next((q["odds"] for q in lpicks if q["k"] == k), cur[k])}
+            if not a:
+                continue
+            last, lo = a.get("last", a["p"]), a.get("lo", cur[k])
+            if not a.get("rev") and fc[k] - a["b"] <= (a["p"] - a["b"]) / 2:
                 a["rev"] = 1
+                a["last"], a["lo"] = fc[k], cur[k]
                 rev.append(f"• {names[k]}: кэф вернулся к {cur[k]}, вероятность {fc[k]:.0f}% "
                            f"(на сигнале {a['p']:.0f}%, до сдвига {a['b']:.0f}%) — аномалия отменена")
                 for q in lpicks:
                     if q["k"] == k and q["level"] == "аномалия":
                         q["level"], q["rev_odds"] = "аномалия (откат)", cur[k]
+            elif abs(fc[k] - last) >= MOVE:   # после аномалии сообщаем о каждом заметном движении этого исхода
+                a["last"], a["lo"] = fc[k], cur[k]
+                mv.append(f"• {names[k]}: кэф {lo}→{cur[k]}, вероятность {last:.0f}%→{fc[k]:.0f}% ({fc[k] - last:+.1f} п.п.; "
+                          f"на аномалии {a['p']:.0f}%, до сдвига {a['b']:.0f}%)")
         for k in ("П1", "Х", "П2"):
             d0, d3 = fc[k] - f0[k], fc[k] - f3[k]
             hit = d0 >= STEP or d3 >= STEP3H
@@ -341,7 +351,7 @@ def main():
             st[k] = fc[k]
             src = first if d0 >= STEP else ago
             if big:
-                st[k + "_a"] = {"p": fc[k], "b": fair(src)[k]}
+                st[k + "_a"] = {"p": fc[k], "b": fair(src)[k], "lo": cur[k]}
             when = f"с {yer(first['t'])}" if d0 >= STEP else "за 3 часа"
             lines.append(f"• {names[k]}: кэф {src[k]}→{cur[k]}, вероятность {fair(src)[k]:.0f}%→{fc[k]:.0f}% (+{max(d0, d3):.1f} п.п. {when})")
             picks.append({"k": k, "odds": cur[k], "level": "аномалия" if big else "сдвиг", "lim": e.get("lim")})
@@ -353,7 +363,10 @@ def main():
             over = cur["тотал"] > first["тотал"]
             if cur.get("ТБ" if over else "ТМ"):
                 picks.append({"k": "тотал", "line": cur["тотал"], "over": over, "odds": cur["ТБ" if over else "ТМ"], "level": "сдвиг тотала", "lim": e.get("lim")})
+        if mv and not rev:
+            msgs.append(f"🔄 ДВИЖЕНИЕ после аномалии | {e['league']}\n{e['home']} — {e['away']}, начало {yer(kick)} (Ереван)\n" + "\n".join(mv))
         if rev:
+            rev += mv
             msgs.append(f"↩️ ОТКАТ | {e['league']}\n{e['home']} — {e['away']}, начало {yer(kick)} (Ереван)\n" + "\n".join(rev)
                         + "\nЛиния вернулась — похоже, за сдвигом не было серьёзных денег.")
         if lines:
