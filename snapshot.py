@@ -202,16 +202,16 @@ def settle_signals(log, stats, now):
                 b["n"] += 1
                 b["won"] += 1 if r > 0 else 0
                 b["profit"] = round(b["profit"] + profit, 3)
-            shown = [ln for ln, p in zip(lines, e["picks"]) if p["level"] == "аномалия"]   # в Telegram — только аномалии
+            shown = [ln for ln, p in zip(lines, e["picks"]) if p["level"].startswith("аномалия")]   # в Telegram — только аномалии
             if shown:
                 out.append(f"{e['league']}\n{e['home']} — {e['away']}: счёт {hg}:{ag}\n" + "\n".join(shown))
             e["done"] = True
         elif st in ("PST", "CANC", "ABD", "AWD", "WO"):
-            if any(p["level"] == "аномалия" for p in e["picks"]):
+            if any(p["level"].startswith("аномалия") for p in e["picks"]):
                 out.append(f"{e['league']}\n{e['home']} — {e['away']}: матч не состоялся ({st}), сигнал не считается")
             e["done"] = True
         elif loaded and now - e["kick_ms"] > 30 * 3600e3:
-            if any(p["level"] == "аномалия" for p in e["picks"]):
+            if any(p["level"].startswith("аномалия") for p in e["picks"]):
                 out.append(f"{e['league']}\n{e['home']} — {e['away']}: не удалось найти результат, сигнал не считается")
             e["done"] = True
     for g in [g for g, e in log.items() if e.get("done") and now - e["kick_ms"] > 3 * 86400e3]:
@@ -316,7 +316,21 @@ def main():
         st = alerts.setdefault(gid, {})
         lines = []
         picks = []
+        rev = []
         level = 0
+        lpicks = log.get(gid, {}).get("picks", [])
+        for k in ("П1", "Х", "П2"):
+            # откат аномалии: если больше половины движения ушло обратно — сообщаем и помечаем сигнал
+            a = st.get(k + "_a")
+            if a is None and k in st and any(q["k"] == k and q["level"] == "аномалия" for q in lpicks):
+                a = st[k + "_a"] = {"p": st[k], "b": f0[k]}   # старые аномалии: база — первый снимок
+            if a and not a.get("rev") and fc[k] - a["b"] <= (a["p"] - a["b"]) / 2:
+                a["rev"] = 1
+                rev.append(f"• {names[k]}: кэф вернулся к {cur[k]}, вероятность {fc[k]:.0f}% "
+                           f"(на сигнале {a['p']:.0f}%, до сдвига {a['b']:.0f}%) — аномалия отменена")
+                for q in lpicks:
+                    if q["k"] == k and q["level"] == "аномалия":
+                        q["level"], q["rev_odds"] = "аномалия (откат)", cur[k]
         for k in ("П1", "Х", "П2"):
             d0, d3 = fc[k] - f0[k], fc[k] - f3[k]
             hit = d0 >= STEP or d3 >= STEP3H
@@ -326,6 +340,8 @@ def main():
             level = max(level, 2 if big else 1)
             st[k] = fc[k]
             src = first if d0 >= STEP else ago
+            if big:
+                st[k + "_a"] = {"p": fc[k], "b": fair(src)[k]}
             when = f"с {yer(first['t'])}" if d0 >= STEP else "за 3 часа"
             lines.append(f"• {names[k]}: кэф {src[k]}→{cur[k]}, вероятность {fair(src)[k]:.0f}%→{fc[k]:.0f}% (+{max(d0, d3):.1f} п.п. {when})")
             picks.append({"k": k, "odds": cur[k], "level": "аномалия" if big else "сдвиг", "lim": e.get("lim")})
@@ -337,6 +353,9 @@ def main():
             over = cur["тотал"] > first["тотал"]
             if cur.get("ТБ" if over else "ТМ"):
                 picks.append({"k": "тотал", "line": cur["тотал"], "over": over, "odds": cur["ТБ" if over else "ТМ"], "level": "сдвиг тотала", "lim": e.get("lim")})
+        if rev:
+            msgs.append(f"↩️ ОТКАТ | {e['league']}\n{e['home']} — {e['away']}, начало {yer(kick)} (Ереван)\n" + "\n".join(rev)
+                        + "\nЛиния вернулась — похоже, за сдвигом не было серьёзных денег.")
         if lines:
             head = "🚨 АНОМАЛИЯ" if level == 2 else "⚠️ СДВИГ"
             if level == 2:   # в Telegram — только аномалии; сдвиги молча пишутся в журнал и статистику
@@ -368,7 +387,7 @@ def main():
            f"Тотал: сдвиг основной линии на 0.5+.\n\nЛиги: " + ", ".join(lg))
     if results:
         tot = []
-        for lv in ("аномалия", "сдвиг", "сдвиг тотала"):
+        for lv in ("аномалия", "аномалия (откат)", "сдвиг", "сдвиг тотала"):
             b = stats.get(lv)
             if b and b["n"]:
                 tot.append(f"{lv}: {b['won']} из {b['n']} ({b['won'] / b['n'] * 100:.0f}%), прибыль {b['profit']:+.2f} ед. на ставку 1")
