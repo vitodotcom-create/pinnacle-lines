@@ -13,7 +13,7 @@ permissions:
   contents: write
   actions: write
 # GitHub запускает расписание с большими пропусками (бывает раз в 3–7 часов),
-# поэтому один запуск сам работает ~5,5 часа и снимает линию каждые 20 минут.
+# поэтому один запуск сам работает ~5,5 часа и снимает линию каждые 10 минут.
 # Новый запуск по расписанию ждёт в очереди и подхватывает сразу после окончания.
 concurrency:
   group: snapshot
@@ -44,8 +44,8 @@ jobs:
               git commit -qm "snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
               for i in 1 2 3; do git pull --rebase -q -X ours && git push -q && break; sleep 5; done
             fi
-            [ $(( $(date +%s) + 20*60 )) -gt "$end" ] && break
-            sleep 1200
+            [ $(( $(date +%s) + 10*60 )) -gt "$end" ] && break
+            sleep 600
           done
       - name: start the next run (GitHub's own schedule skips hours)
         if: always()

@@ -298,6 +298,50 @@ def main():
                     del e["s"][1]
             seen += 1
 
+    # --- лайв: Pinnacle отдаёт идущий матч отдельным matchup с parentId = id предматчевого ---
+    try:
+        lmu = get(f"{API}/sports/29/matchups/live")
+        lmk = get(f"{API}/sports/29/markets/live/straight")
+    except Exception as ex:
+        print("live skip", ex)
+        lmu, lmk = [], []
+    kid = {}
+    for m in lmu:
+        par = str(m.get("parentId"))
+        if m.get("type") == "matchup" and m.get("units") == "Regular" and par in data and par not in kid.values():
+            kid[m["id"]] = par
+            data[par]["_live"] = m
+    lsnap = {}
+    for k in lmk:
+        g = k.get("matchupId")
+        if g not in kid or k.get("period") != 0 or k.get("isAlternate"):
+            continue
+        r = lsnap.setdefault(g, {})
+        pr = {x.get("designation"): x for x in k.get("prices", [])}
+        if k.get("type") == "moneyline" and {"home", "draw", "away"} <= pr.keys():
+            r["П1"], r["Х"], r["П2"] = (dec(pr[d]["price"]) for d in ("home", "draw", "away"))
+        elif k.get("type") == "total" and {"over", "under"} <= pr.keys():
+            r["тотал"] = pr["over"].get("points")
+            r["ТБ"], r["ТМ"] = dec(pr["over"]["price"]), dec(pr["under"]["price"])
+    nlive = 0
+    for g, r in lsnap.items():
+        if "П1" not in r:
+            continue
+        e = data[kid[g]]
+        m = e.pop("_live")
+        sc = {p.get("alignment"): (p.get("state") or {}).get("score") for p in m.get("participants", [])}
+        vals = {k: r.get(k) for k in ("П1", "Х", "П2", "тотал", "ТБ", "ТМ")}
+        last = e["s"][-1] if e["s"] else None
+        if not last or any(last.get(k) != v for k, v in vals.items()):
+            e["s"].append({"t": now, **vals, "live": 1, "счёт": f"{sc.get('home')}:{sc.get('away')}",
+                           "мин": (m.get("state") or {}).get("minutes")})
+            if len(e["s"]) > 150:
+                del e["s"][1]
+        nlive += 1
+    for e in data.values():
+        e.pop("_live", None)
+    print("лайв-матчей с линией:", nlive)
+
     # --- сигналы ---
     msgs = []
     names = {"П1": "победа хозяев (П1)", "Х": "ничья (Х)", "П2": "победа гостей (П2)"}
